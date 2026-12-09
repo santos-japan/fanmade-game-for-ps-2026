@@ -1,0 +1,32 @@
+{
+  "mona": {
+    "file": "mona_walk.png",
+    "frameWidth": 86,
+    "frameHeight": 144,
+    "frames": 4
+  },
+  "miu": {
+    "file": "miu_walk.png",
+    "frameWidth": 87,
+    "frameHeight": 144,
+    "frames": 4
+  },
+  "rinka": {
+    "file": "rinka_walk.png",
+    "frameWidth": 76,
+    "frameHeight": 144,
+    "frames": 4
+  },
+  "momoka": {
+    "file": "momoka_walk.png",
+    "frameWidth": 92,
+    "frameHeight": 144,
+    "frames": 4
+  },
+  "monk": {
+    "file": "monk_walk.png",
+    "frameWidth": 87,
+    "frameHeight": 124,
+    "frames": 4
+  }
+}

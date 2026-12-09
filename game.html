@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ファントムシータ～紅蓮の人形館～</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: #0c0a10; overflow: hidden; touch-action: none; }
+    #game { width: 100%; height: 100%; }
+    /* スマホ用タッチUI（Muse が入口まわり用に足したもの。
+       ゲーム本体のコードは触らず、キーの押下を合成イベントで送る。
+       ローカル側へ取り込むときは、このファイルごと差し替える） */
+    .touch-ui { display: none; z-index: 10; -webkit-user-select: none; user-select: none;
+      -webkit-tap-highlight-color: transparent; }
+    #stick { position: fixed; left: 20px; bottom: 56px; width: 124px; height: 124px; border-radius: 50%;
+      border: 2px solid rgba(242,228,210,.45); background: rgba(20,14,24,.35); }
+    #knob { position: absolute; left: 50%; top: 50%; width: 52px; height: 52px; border-radius: 50%;
+      background: rgba(242,228,210,.5); transform: translate(-50%,-50%); }
+    #stick-label { position: absolute; left: 50%; bottom: 6px; transform: translateX(-50%);
+      font: 10px sans-serif; color: rgba(242,228,210,.75); letter-spacing: .2em; }
+    #btn-special { position: fixed; right: 24px; bottom: 56px; width: 88px; height: 88px; border-radius: 50%;
+      border: 2px solid rgba(255,208,64,.55); background: rgba(40,30,8,.4); color: rgba(255,224,130,.95);
+      font: bold 13px sans-serif; letter-spacing: .08em; white-space: pre-line; line-height: 1.35; }
+    /* スペシャルが満タンになったらボタン自体を光らせる（左上の小さいゲージを見なくて済むように） */
+    #btn-special.ready { border-color: #ffd040; background: rgba(90,64,8,.65); color: #ffe98a;
+      box-shadow: 0 0 18px 4px rgba(255,208,64,.55); }
+    #btn-pause { position: fixed; right: 14px; top: 12px; padding: 15px 18px; border-radius: 999px;
+      border: 1px solid rgba(242,228,210,.5); background: rgba(20,14,24,.45); color: rgba(242,228,210,.9);
+      font: 12px sans-serif; letter-spacing: .08em; }
+    /* 全画面中は右上のゲーム側表示（LV・KILLS）と重なるので、ボタンを下へずらす */
+    #btn-pause.fs-shift { top: 108px; }
+    /* 読み込み中の表示。canvas が出るまで出しておく（黒画面のまま待たせない） */
+    #loading { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+      color: #f2e4d2; font: 16px sans-serif; letter-spacing: .2em; background: #0c0a10; z-index: 5; }
+    /* 縦向きのタッチ端末では操作できないよう覆い、横向きを促す */
+    #rotate-overlay { position: fixed; inset: 0; display: none; z-index: 50;
+      background: #0c0a10; color: #f2e4d2; text-align: center;
+      align-items: center; justify-content: center; flex-direction: column; gap: 12px; padding: 24px; }
+    #rotate-overlay .big { font: bold 22px sans-serif; letter-spacing: .1em; }
+    #rotate-overlay .small { font: 14px sans-serif; color: rgba(242,228,210,.75); line-height: 1.7; }
+  </style>
+</head>
+<body>
+  <div id="game"></div>
+  <div id="loading">読み込み中…</div>
+  <div id="rotate-overlay">
+    <div class="big">横向きにしてください</div>
+    <div class="small">このゲームは横画面で遊ぶ作りになっています。<br>縦向きでは操作できません。</div>
+  </div>
+  <div id="stick" class="touch-ui"><div id="knob"></div><div id="stick-label">MOVE</div></div>
+  <button id="btn-special" class="touch-ui" type="button">SPECIAL</button>
+  <button id="btn-pause" class="touch-ui" type="button">❚❚ PAUSE</button>
+  <script src="lib/phaser.min.js"></script>
+  <script>
+    // 直したファイルを毎回読みこむように、名前のうしろに時刻をつける(ブラウザが古いファイルを使い回さないため)
+    window.GUREN_BUILD = Date.now();
+    const load = (src) => new Promise((ok, ng) => {
+      const s = document.createElement('script');
+      s.src = `${src}?v=${window.GUREN_BUILD}`;
+      s.onload = ok; s.onerror = ng;
+      document.body.appendChild(s);
+    });
+    load('src/config.js').then(() => load('src/sprites.js')).then(() => load('src/main.js'));
+  </script>
+  <script>
+    // ---- スマホ用タッチUI ----
+    // 左下スティックのドラッグを WASD キーに、SPECIAL ボタンを Space キーに、
+    // PAUSE ボタンを P キーに、それぞれ合成イベントで変換してゲームへ送る。
+    // （ゲーム側にも SPECIAL / PAUSE の文字タップはあるが、小さくて押せないため）
+    (function () {
+      if (!('ontouchstart' in window) && !(navigator.maxTouchPoints > 0)) return;
+      var stick = document.getElementById('stick');
+      var knob = document.getElementById('knob');
+      var btnSpecial = document.getElementById('btn-special');
+      var btnPause = document.getElementById('btn-pause');
+      var uiParts = [stick, btnSpecial, btnPause];
+      // タッチUIは戦闘中だけ出す。全画面選択やタイトルに重なると誤タップで
+      // 画面が飛ぶため、シーンの状態を見て出し分ける（後述のポーリング）。
+      uiParts.forEach(function (el) { el.style.display = 'none'; });
+
+      function sendKey(keyCode, key, code, isDown) {
+        var e = new KeyboardEvent(isDown ? 'keydown' : 'keyup', { bubbles: true, cancelable: true });
+        Object.defineProperty(e, 'keyCode', { value: keyCode });
+        Object.defineProperty(e, 'which', { value: keyCode });
+        Object.defineProperty(e, 'key', { value: key });
+        Object.defineProperty(e, 'code', { value: code });
+        window.dispatchEvent(e);
+      }
+      function tapKey(keyCode, key, code) {
+        sendKey(keyCode, key, code, true);
+        setTimeout(function () { sendKey(keyCode, key, code, false); }, 70);
+      }
+      btnSpecial.addEventListener('pointerdown', function (e) { e.preventDefault(); tapKey(32, ' ', 'Space'); });
+      btnPause.addEventListener('pointerdown', function (e) { e.preventDefault(); tapKey(80, 'p', 'KeyP'); });
+
+      // --- スティック ---
+      var DIRS = { W: [87, 'w', 'KeyW'], A: [65, 'a', 'KeyA'], S: [83, 's', 'KeyS'], D: [68, 'd', 'KeyD'] };
+      var down = { W: false, A: false, S: false, D: false };
+      var touchId = null;
+      function setDir(dx, dy) {
+        var t = 0.35;
+        var want = { W: dy < -t, A: dx < -t, S: dy > t, D: dx > t };
+        for (var k in want) {
+          if (want[k] && !down[k]) { down[k] = true; sendKey(DIRS[k][0], DIRS[k][1], DIRS[k][2], true); }
+          else if (!want[k] && down[k]) { down[k] = false; sendKey(DIRS[k][0], DIRS[k][1], DIRS[k][2], false); }
+        }
+      }
+      function releaseAll() {
+        setDir(0, 0);
+        knob.style.transform = 'translate(-50%,-50%)';
+        touchId = null;
+      }
+      function handle(e) {
+        var r = stick.getBoundingClientRect();
+        var cx = r.left + r.width / 2, cy = r.top + r.height / 2, rad = r.width / 2;
+        for (var i = 0; i < e.changedTouches.length; i++) {
+          var t = e.changedTouches[i];
+          if (touchId === null && e.type === 'touchstart') touchId = t.identifier;
+          if (t.identifier !== touchId) continue;
+          if (e.type === 'touchend' || e.type === 'touchcancel') { releaseAll(); continue; }
+          var dx = (t.clientX - cx) / rad, dy = (t.clientY - cy) / rad;
+          var len = Math.hypot(dx, dy);
+          if (len > 1) { dx /= len; dy /= len; }
+          knob.style.transform = 'translate(calc(-50% + ' + (dx * 34) + 'px), calc(-50% + ' + (dy * 34) + 'px))';
+          setDir(dx, dy);
+        }
+        if (e.cancelable) e.preventDefault();
+      }
+      ['touchstart', 'touchmove', 'touchend', 'touchcancel'].forEach(function (ev) {
+        stick.addEventListener(ev, handle, { passive: false });
+      });
+
+      // --- 全画面まわり ---
+      // 全画面では Phaser がキャンバスだけを専用の枠へ移すので、タッチUIも一緒に移す。
+      // あわせて、全画面中は #game の見かけの大きさを画面サイズに合わせる。
+      // Phaser は #game の大きさを測ってキャンバスの表示サイズを決めるため、
+      // これをしないと iframe の枠の大きさのまま小さく表示される。
+      function fixParentSize() {
+        var g = document.getElementById('game');
+        var fs = document.fullscreenElement || document.webkitFullscreenElement;
+        if (fs) {
+          var r = fs.getBoundingClientRect();
+          g.style.position = 'fixed'; g.style.left = '0'; g.style.top = '0';
+          g.style.width = r.width + 'px'; g.style.height = r.height + 'px';
+        } else {
+          g.style.position = ''; g.style.left = ''; g.style.top = '';
+          g.style.width = ''; g.style.height = '';
+        }
+        if (window.gurenGame && window.gurenGame.scale) {
+          // refresh() は「親の大きさの取り直し」が表示サイズへの反映より
+          // 1回遅れる（Phaser 3.90 の ScaleManager の仕様）ため、2回呼ぶ。
+          // 1回だけだと、全画面を終わったあともキャンバスが大きいまま残る。
+          try { window.gurenGame.scale.refresh(); window.gurenGame.scale.refresh(); } catch (err) {}
+        }
+      }
+      function syncPlace() {
+        var fs = document.fullscreenElement || document.webkitFullscreenElement;
+        btnPause.classList.toggle('fs-shift', !!fs);
+        uiParts.forEach(function (el) {
+          if (fs) {
+            if (fs.tagName !== 'CANVAS' && !fs.contains(el)) fs.appendChild(el);
+          } else if (el.parentNode !== document.body) {
+            document.body.appendChild(el);
+          }
+        });
+        setTimeout(fixParentSize, 80);
+      }
+      document.addEventListener('fullscreenchange', syncPlace);
+      document.addEventListener('webkitfullscreenchange', syncPlace);
+      window.addEventListener('resize', function () {
+        if (document.fullscreenElement) setTimeout(fixParentSize, 80);
+      });
+
+      // --- 縦向きブロック ---
+      // タッチ端末が縦向きの間は覆いを出して操作できないようにし、横向きを促す。
+      var rotateOverlay = document.getElementById('rotate-overlay');
+      function syncRotateOverlay() {
+        var portrait = window.matchMedia && window.matchMedia('(orientation: portrait)').matches;
+        rotateOverlay.style.display = portrait ? 'flex' : 'none';
+      }
+      syncRotateOverlay();
+      window.addEventListener('orientationchange', syncRotateOverlay);
+      window.addEventListener('resize', syncRotateOverlay);
+
+      // --- 定期チェック（0.3秒ごと） ---
+      // ・戦闘シーンの間だけタッチUIを出す（レベルアップ・ポーズは戦闘の上に重なるので含む）
+      // ・スペシャルの残量をボタンへ写す（満タンで READY 表示＋発光）
+      // ※「読み込み中…」を消す処理はタッチ専用のこのブロックの外にある（PCでも必要）
+      setInterval(function () {
+        var g = window.gurenGame;
+        var inBattle = false;
+        try { inBattle = !!(g && g.scene && g.scene.isActive('Game')); } catch (err) {}
+        uiParts.forEach(function (el) { el.style.display = inBattle ? 'block' : 'none'; });
+        if (inBattle) {
+          try {
+            var gs = g.scene.keys.Game;
+            var t = gs && gs.hudSpText && gs.hudSpText.text;
+            if (typeof t === 'string') {
+              if (t.toUpperCase().indexOf('READY') >= 0) {
+                btnSpecial.textContent = 'SPECIAL\nREADY';
+                btnSpecial.classList.add('ready');
+              } else {
+                var m = t.match(/(\d+)%/);
+                btnSpecial.textContent = 'SPECIAL\n' + (m ? m[1] + '%' : '');
+                btnSpecial.classList.remove('ready');
+              }
+            }
+          } catch (err) {}
+        }
+      }, 300);
+    })();
+  </script>
+  <script>
+    // 「読み込み中…」は canvas が出たら消す。タッチの有無に関係なく必要なので、
+    // タッチ専用ブロックの外で全端末共通に動かす。
+    (function () {
+      var el = document.getElementById('loading');
+      var timer = setInterval(function () {
+        if (document.querySelector('#game canvas')) {
+          el.style.display = 'none';
+          clearInterval(timer);
+        }
+      }, 200);
+    })();
+  </script>
+</body>
+</html>

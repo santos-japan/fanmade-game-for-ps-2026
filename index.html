@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>ファントムシータ～紅蓮の人形館～</title>
+<style>
+  body{font-family:sans-serif;max-width:560px;margin:48px auto;padding:0 20px;line-height:1.8;color:#222}
+  h1{font-size:20px}
+  .note{font-size:14px;color:#555;border:1px solid #ddd;padding:12px 16px;border-radius:8px}
+  input,button{font-size:16px;padding:10px 12px}
+  input{width:100%;box-sizing:border-box}
+  button{margin-top:12px;cursor:pointer}
+  #go{min-width:120px;min-height:44px}
+  #error{color:#b00;display:none}
+  #game{display:none;margin-top:24px}
+</style>
+</head>
+<body>
+<h1>ファントムシータ～紅蓮の人形館～</h1>
+<p class="note">ファンメイドの非公式ゲームです。このゲームは、公開していません。合言葉を知っている方のみ、利用できます。<br>※権利者の方から申し出があれば停止しますので、ご了承ください。</p>
+
+<div id="gate">
+  <label for="pw">合言葉を入力してください</label><br>
+  <input id="pw" type="text" inputmode="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="合言葉">
+  <br>
+  <button id="go" type="button">遊ぶ</button>
+  <p id="error">合言葉が違います。もう一度お試しください。</p>
+</div>
+
+<div id="game">
+  <!-- ゲーム本体のファイル名に合わせて src を差し替えてください。
+       例: ゲームが game.html なら src="game.html"、index.html と同じ
+       1ファイル構成なら、この下の案内を消してゲーム本体をここに置く。 -->
+  <p>合言葉を確認しました。下の枠でゲームが始まります。</p>
+  <p><button id="fs" type="button">全画面で遊ぶ</button><br>
+  <span id="fs-note" style="font-size:13px;color:#555">全画面は Esc で終わります。終わったあとも、このボタンで何度でも全画面にできます。</span></p>
+  <script>
+    // PC前提の文言は、タッチ端末では端末向けの文言に切り替える（レスポンシブ判定）
+    if (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) {
+      document.getElementById('fs-note').textContent =
+        '全画面を終わるときは、ブラウザの操作で通常表示に戻せます。終わったあとも、このボタンで何度でも全画面にできます。';
+    }
+    // 縦向きの扱いはゲーム側（game.html）が覆いで止めるので、入口では案内しない
+  </script>
+  <iframe id="game-frame" allowfullscreen allow="fullscreen" style="width:100%;height:70vh;border:1px solid #ddd;border-radius:8px" title="ファンゲーム"></iframe>
+</div>
+
+<script>
+  // 合言葉そのものはこのページに書かない。合言葉から計算した値(PBKDF2-SHA256)だけを書き、入力から同じ計算をして照らし合わせる。
+  // 目的は「不特定多数に開かない・拡散させない」ことで、厳密な認証ではない(game.html を直接開くことはできる)。
+  var PASS_SALT = "5c41a70c0a35ae32013fe5285e76d60f", PASS_HASH = "907b5bf9729376ef0c7e929635b531c51552c85821b8ebc88e7f444688487a84", PASS_ITER = 200000;
+  function hexToBytes(x) { var a = new Uint8Array(x.length / 2); for (var i = 0; i < a.length; i++) a[i] = parseInt(x.substr(i * 2, 2), 16); return a; }
+  async function hashPass(v) {
+    var key = await crypto.subtle.importKey('raw', new TextEncoder().encode(v), 'PBKDF2', false, ['deriveBits']);
+    var bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', salt: hexToBytes(PASS_SALT), iterations: PASS_ITER, hash: 'SHA-256' }, key, 256);
+    return Array.from(new Uint8Array(bits)).map(function (b) { return b.toString(16).padStart(2, '0'); }).join('');
+  }
+  // 入力された英数字は、その場で強制的に半角へ直す（全角のまま打てないように）
+  document.getElementById("pw").addEventListener("input", function (e) {
+    var el = e.target;
+    var converted = el.value.replace(/[Ａ-Ｚａ-ｚ０-９]/g, function (c) {
+      return String.fromCharCode(c.charCodeAt(0) - 0xFEE0);
+    });
+    if (converted !== el.value) {
+      var pos = el.selectionStart;
+      el.value = converted;
+      try { el.setSelectionRange(pos, pos); } catch (err) {}
+    }
+  });
+  async function openGame(){
+    // 大文字小文字の違いは通す（英数字の全角は入力時に半角化済み）
+    var v = document.getElementById("pw").value.trim().toUpperCase();
+    var ok = false;
+    try { ok = (await hashPass(v)) === PASS_HASH; } catch (err) { ok = false; }
+    if (ok) {
+      // game.html は毎回新しいものを読み込む（キャッシュで古い版が残るのを防ぐ）
+      document.getElementById("game-frame").src = "game.html?t=" + Date.now();
+      document.getElementById("gate").style.display = "none";
+      document.getElementById("game").style.display = "block";
+      document.getElementById("game").scrollIntoView({ behavior: 'smooth', block: 'start' });
+    } else {
+      document.getElementById("error").style.display = "block";
+    }
+  }
+  document.getElementById("fs").addEventListener("click", function(){
+    var f = document.getElementById("game-frame");
+    if (document.fullscreenElement) { document.exitFullscreen(); }
+    else if (f.requestFullscreen) { f.requestFullscreen(); }
+  });
+  document.getElementById("go").addEventListener("click", openGame);
+  document.getElementById("pw").addEventListener("keydown", function(e){
+    if (e.key === "Enter") openGame();
+  });
+</script>
+</body>
+</html>
